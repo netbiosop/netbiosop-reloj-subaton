@@ -171,10 +171,11 @@ function opcionesComo(sel = ''){
   return op('', '👤 Quien activó el bot') + op('canal', '📺 Tu cuenta')
     + cfg.quienes.map((u) => op(u, esc(cuentas[u]?.nombre || (cfg.nombres || {})[u] || u) + (cuentas[u] ? ' ✔' : ' (sin vincular)'))).join('');
 }
-let enRotacion = new Set();
+let enRotacion = new Set(), ultimaEdicion = 0, pendientePintar = false;
 const nombrePersona = (u) => esc(cuentas[u]?.nombre || (cfg.nombres || {})[u] || u);
-function pintarLista(){
-  $('lista').innerHTML = cfg.mensajes.map((m) => `
+function pintarLista(lista = cfg.mensajes){
+  pendientePintar = false;
+  $('lista').innerHTML = lista.map((m) => `
     <div class="msg ${m.on ? '' : 'apagado'} ${m.autor && !enRotacion.has(m.id) ? 'fuera' : ''}" data-id="${m.id}" data-autor="${esc(m.autor || '')}">
       <input type="checkbox" data-k="on" ${m.on ? 'checked' : ''} title="Prender o apagar este mensaje" style="margin-top:10px">
       <div>
@@ -209,8 +210,11 @@ function pintarEstado(j){
     ${(j.activos || []).length > 1 ? '<button class="sm" data-apagar="*">Apagar todos</button>' : ''}</div>`;
   enRotacion = new Set(j.enRotacion || []);
   // si alguien agregó o cambió sus mensajes desde el chat, se ven acá (sin pisar lo que estés escribiendo)
-  if (cfg && j.config && JSON.stringify(j.config.mensajes) !== JSON.stringify(cfg.mensajes) && !document.activeElement?.closest?.('#lista') && $('guardado').textContent !== 'Guardando…') {
+  // (solo se espera mientras escribes: 8 s sin tocar nada y se actualiza aunque el cursor haya quedado en un mensaje)
+  if (cfg && j.config && (pendientePintar || JSON.stringify(j.config.mensajes) !== JSON.stringify(cfg.mensajes)) && Date.now() - ultimaEdicion > 8000 && $('guardado').textContent !== 'Guardando…') {
+    const activo = document.activeElement?.closest?.('.msg')?.dataset.id;
     cfg = j.config; pintarLista();
+    if (activo) document.querySelector(`.msg[data-id="${activo}"] textarea`)?.blur();
   }
   document.querySelectorAll('.msg').forEach((el) => el.classList.toggle('fuera', !!el.dataset.autor && !enRotacion.has(el.dataset.id)));
   const e = $('estado');
@@ -240,10 +244,14 @@ function leerLista(){
 }
 async function guardar(cambios){
   try {
+    // con la lista va también la versión que mostraba el panel: el reloj aplica solo lo que cambiaste acá
+    if (cambios.mensajes) cambios.base = cfg.mensajes;
     const j = await api('/api/automensajes/config', 'POST', cambios);
     const lista = !!cambios.mensajes;
     cfg = j.result; pintarGeneral();
-    if (lista && cfg.mensajes.length !== document.querySelectorAll('.msg').length) pintarLista();
+    const difiere = lista && JSON.stringify(leerLista().filter((m) => m.texto.trim()).map((m) => [m.id, m.texto.trim(), m.on])) !== JSON.stringify(cfg.mensajes.map((m) => [m.id, m.texto, m.on]));
+    // si el reloj tenía cambios del chat, se muestran; mientras escribes, recién cuando dejas de escribir
+    if (difiere) { if (Date.now() - ultimaEdicion > 1500) pintarLista(); else pendientePintar = true; }
     $('guardado').textContent = '✔ Guardado'; $('guardado').className = 'nota r ok';
     cargarEstado();
   } catch (e) { $('guardado').textContent = e.message; $('guardado').className = 'nota r mal'; }
@@ -252,6 +260,7 @@ function guardarLuego(){ $('guardado').textContent = 'Guardando…'; $('guardado
 
 $('lista').addEventListener('input', (e) => {
   const m = e.target.closest('.msg'); if (!m) return;
+  ultimaEdicion = Date.now();
   if (e.target.dataset.k === 'texto') m.querySelector('[data-cont]').textContent = e.target.value.length;
   if (e.target.dataset.k === 'on') m.classList.toggle('apagado', !e.target.checked);
   guardarLuego();
@@ -273,9 +282,8 @@ $('lista').addEventListener('click', async (e) => {
   }
 });
 $('agregar').onclick = () => {
-  cfg.mensajes = leerLista();
-  cfg.mensajes.push({ id: 'm' + Date.now().toString(36), texto: '', on: true });
-  pintarLista();
+  // el nuevo se agrega solo en pantalla: cfg queda como la versión del reloj (la "base" al guardar)
+  pintarLista([...leerLista(), { id: 'm' + Date.now().toString(36), texto: '', on: true, autor: '', como: '' }]);
   const t = [...document.querySelectorAll('#lista textarea')].pop(); t.focus(); ultimoCampo = t;
 };
 $('on').onclick = () => guardar({ on: !cfg.on });

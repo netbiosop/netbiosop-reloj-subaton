@@ -92,7 +92,8 @@ function setConfig(b = {}) {
   if ('soloEnVivo' in b) config.soloEnVivo = !!b.soloEnVivo;
   if ('cadaMin' in b) config.cadaMin = num(b.cadaMin, 1, 240, config.cadaMin);
   if ('minChat' in b) config.minChat = num(b.minChat, 0, 100, config.minChat);
-  if (Array.isArray(b.mensajes)) {
+  if (Array.isArray(b.mensajes) && Array.isArray(b.base)) config.mensajes = mezclar(b.mensajes, b.base).filter((m) => m.texto);
+  else if (Array.isArray(b.mensajes)) {
     config.mensajes = b.mensajes.slice(0, 60).map((m) => {
       const autor = normalizar(m.autor);
       return {
@@ -106,6 +107,31 @@ function setConfig(b = {}) {
   }
   save();
   return publicConfig();
+}
+
+// El panel manda su lista + la versión del reloj que tenía al abrirla (base). Solo se aplica lo que se cambió
+// en el panel: lo que agregaron, cambiaron o borraron desde el chat mientras tanto no se pisa
+// (antes un panel abierto con la lista vieja la volvía a guardar y salían mensajes ya borrados).
+function mezclar(lista, base) {
+  const limpio = (m) => {
+    const autor = normalizar(m.autor);
+    return { id: String(m.id || '').replace(/[^\w-]/g, '').slice(0, 20) || nuevoId(), texto: limpiar(m.texto), on: m.on !== false,
+      autor: config.quienes.includes(autor) ? autor : '', como: config.quienes.includes(autor) ? autor : comoValido(m.como) };
+  };
+  const antes = new Map(base.map((m) => [String(m.id), m]));
+  const delPanel = new Map(lista.slice(0, 60).map((m) => [String(m.id), m]));
+  const out = [];
+  for (const [id, p] of delPanel) {
+    const s = config.mensajes.find((m) => m.id === id), b = antes.get(id);
+    if (!s) { if (!b) out.push(limpio(p)); continue; } // nuevo del panel · o ya borrado desde el chat
+    const n = { ...s };
+    if (!b || limpiar(p.texto) !== limpiar(b.texto)) n.texto = limpiar(p.texto);
+    if (!b || (p.on !== false) !== (b.on !== false)) n.on = p.on !== false;
+    if (!s.autor && (!b || (p.como || '') !== (b.como || ''))) n.como = comoValido(p.como);
+    out.push(n);
+  }
+  for (const s of config.mensajes) if (!delPanel.has(s.id) && !antes.has(s.id)) out.push(s); // llegó desde el chat
+  return out;
 }
 
 // Reemplaza {tiempo} y {canal}
