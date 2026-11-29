@@ -3,7 +3,7 @@
 // Usa el WebSocket que trae Node.js 22+
 
 const EVENTSUB_URL = 'wss://eventsub.wss.twitch.tv/ws';
-const SCOPES = ['bits:read', 'channel:read:subscriptions', 'user:read:chat', 'user:write:chat', 'channel:read:hype_train'];
+const SCOPES = ['bits:read', 'channel:read:subscriptions', 'user:read:chat', 'user:write:chat', 'channel:read:hype_train', 'clips:edit'];
 // Tren del hype (versión 2 de Twitch). Si falta el permiso, hay que Desconectar y volver a Conectar con Twitch
 const HYPE_TOPICS = [['channel.hype_train.begin', '2'], ['channel.hype_train.progress', '2'], ['channel.hype_train.end', '2']];
 const TOPICS = [
@@ -127,6 +127,30 @@ class TwitchClient {
     const j = text ? JSON.parse(text) : {};
     if (!r.ok) throw new Error(`${r.status} ${j.message || text}`);
     return j;
+  }
+
+  // Nivel de sub de alguien en tu canal: 0 (no es sub), 1, 2 o 3. Se recuerda 10 min para no preguntar a cada rato.
+  async nivelSub(userId, fresco = false) { // fresco: pregunta a Twitch aunque se haya consultado hace poco
+    if (!this.s.accessToken || !this.s.userId || !userId) return 0;
+    this._subs = this._subs || new Map();
+    const c = this._subs.get(userId);
+    if (c && !fresco && Date.now() - c.at < 10 * 60000) return c.nivel;
+    let nivel = 0;
+    try {
+      const j = await this.helix('GET', `/subscriptions?broadcaster_id=${this.s.userId}&user_id=${encodeURIComponent(userId)}`);
+      nivel = Math.round(Number((j.data || [])[0]?.tier || 0) / 1000) || 0;
+    } catch (err) { if (!/^404/.test(err.message)) throw err; } // 404 = no es sub
+    this._subs.set(userId, { nivel, at: Date.now() });
+    return nivel;
+  }
+
+  // Crea un clip de lo último que pasó en el stream. Devuelve { id, url }.
+  async crearClip() {
+    if (!this.s.accessToken || !this.s.userId) throw new Error('Twitch no está conectado');
+    const j = await this.helix('POST', `/clips?broadcaster_id=${this.s.userId}`);
+    const c = (j.data || [])[0];
+    if (!c || !c.id) throw new Error('Twitch no devolvió el clip');
+    return { id: c.id, url: `https://clips.twitch.tv/${c.id}`, editar: c.edit_url };
   }
 
   // El que más bits dio en el canal desde siempre (ranking oficial de Twitch). null si no se pudo.
@@ -326,6 +350,12 @@ class TwitchClient {
     if (failed.length) notes.push(`Sin acceso a: ${failed.join(', ')}`);
     if (!this.chatOk) notes.push('Comandos de chat desactivados: pulsa Desconectar y vuelve a Conectar con Twitch');
     if (!this.hypeOk) notes.push('Tren del hype sin permiso: pulsa Desconectar y vuelve a Conectar con Twitch');
+    // !clip necesita el permiso de clips (agregado en la 2.23.0): las conexiones anteriores no lo tienen
+    try {
+      const v = await (await fetch('https://id.twitch.tv/oauth2/validate', { headers: { Authorization: 'OAuth ' + this.s.accessToken } })).json();
+      this.clipsOk = Array.isArray(v.scopes) && v.scopes.includes('clips:edit');
+      if (Array.isArray(v.scopes) && !this.clipsOk) notes.push('!clip sin permiso: pulsa Desconectar y vuelve a Conectar con Twitch');
+    } catch {}
     this.setStatus('conectado', notes.join(' · '));
     // Al abrir el programa: ¿el stream ya está en vivo?
     if (!this.checkedLive) {

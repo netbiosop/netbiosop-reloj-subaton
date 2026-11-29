@@ -21,6 +21,7 @@ const { MercadoPagoClient } = require('./src/mercadopago');
 const { StreamElementsClient } = require('./src/streamelements');
 const paypal = require('./src/paypal');
 const { createCommands } = require('./src/commands');
+const { createClips } = require('./src/clips');
 const automensajes = require('./src/automensajes');
 const respaldoGithub = require('./src/respaldo-github');
 const multichat = require('./src/multichat');
@@ -197,7 +198,7 @@ const sendConnections = () => broadcast('connections', connectionsInfo());
 const twitch = new TwitchClient({
   store,
   onContribution,
-  onChat: (e) => { try { multichat.deTwitch(e); } catch (err) { console.error('[Multichat]', err.message); } discord.alChat(e, (t) => twitch.sendChat(t, e.message_id)).catch(() => {}); automensajes.alChat(e, autoCtx()); commands.handle(e).catch((err) => console.error('[Chat]', err.message)); },
+  onChat: (e) => { try { multichat.deTwitch(e); } catch (err) { console.error('[Multichat]', err.message); } discord.alChat(e, (t) => twitch.sendChat(t, e.message_id)).catch(() => {}); automensajes.alChat(e, autoCtx()); clips.alChat(e).catch(() => {}); commands.handle(e).catch((err) => console.error('[Chat]', err.message)); },
   onStream: (isLive, initial) => onStream(isLive, initial),
   onStatus: () => { sendConnections(); multichat.estadoTwitch(twitch.chatOk); },
   onHype: (fase, e, desfase) => onHype(fase, e, desfase),
@@ -666,6 +667,7 @@ app.post('/api/multiplier/manual', (req, res) => {
 
 // Comandos del chat
 const commands = createCommands({ store, timer, engine, twitch, setManualMultiplier, podio });
+const clips = createClips({ twitch, enVivo: () => stream.live === true });
 app.post('/api/chat', (req, res) => {
   const b = req.body;
   const c = d.chat;
@@ -958,12 +960,16 @@ multichat.estadoTwitch(twitch.chatOk);
 // ---------- Mensajes automáticos en el chat ----------
 // Cuentas vinculadas (ej. Nephallems): el bot escribe con la cuenta de quien lo activó
 const cuentasTwitch = require('./src/twitch-cuentas').crearCuentas({ store, twitch });
+cuentasTwitch.onVinculada((login, nombre) => automensajes.alVincular(login, nombre, autoCtx()));
 const autoCtx = () => ({
   live: !!stream.live, descanso: !!d.settings.descanso,
   puedeChat: () => !!twitch.chatOk,
   tieneCuenta: (login) => cuentasTwitch.tiene(login),
+  nivelSub: (userId, fresco) => twitch.nivelSub(userId, fresco),
   // si la cuenta de esa persona falla (permiso quitado), sale con la del canal para no perder el mensaje
-  enviar: async (texto, responderA, como) => (como && cuentasTwitch.tiene(como) && (await cuentasTwitch.enviar(como, texto, responderA))) || (twitch.chatOk ? twitch.sendChat(texto, responderA) : false),
+  // sinRespaldo: los mensajes propios de una persona solo salen con su cuenta (vincularla es obligatorio)
+  enviar: async (texto, responderA, como, sinRespaldo = false) => (como && cuentasTwitch.tiene(como) && (await cuentasTwitch.enviar(como, texto, responderA))) || (!sinRespaldo && twitch.chatOk ? twitch.sendChat(texto, responderA) : false),
+  vincular: (login) => cuentasTwitch.codigoParaChat(login),
   tiempo: () => fmtDuration(timer.remainingMs / 1000),
   canal: () => d.secrets?.twitch?.login || '',
 });
@@ -980,6 +986,9 @@ app.get('/api/automensajes/vincular', (req, res) => res.json(cuentasTwitch.estad
 app.post('/api/automensajes/desvincular', podioRoute((req) => { const l = automensajes.normalizar(req.body.login); cuentasTwitch.quitar(l); return { login: l }; }));
 app.post('/api/automensajes/vincular/cancelar', podioRoute((req) => { cuentasTwitch.cancelar(automensajes.normalizar(req.body.login)); return {}; }));
 app.post('/api/automensajes/config', podioRoute((req) => automensajes.setConfig(req.body)));
+app.post('/api/automensajes/actualizar-subs', async (req, res) => {
+  try { ok(res, { result: await automensajes.actualizarSubs(autoCtx()) }); } catch (err) { res.json({ error: err.message }, 400); }
+});
 // Agregar a alguien que puede escribir "activar bot": se verifica que exista en Twitch con ese nombre exacto
 app.post('/api/automensajes/quien', async (req, res) => {
   try {

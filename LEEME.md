@@ -21,6 +21,10 @@ Medidas tomadas de tu stream: la columna izquierda pegada al borde (metas arriba
 | Código de creador: cinta de noticias | `http://127.0.0.1:3000/codigo-cinta` | 1920 × 60 | 0, 1020 |
 | Tren del hype (arriba de todo) | `http://127.0.0.1:3000/hype` | 1920 × 1080 | 0, 0 |
 
+**Clips y bot (desde la 2.23.0):**
+- `!clip` en el chat crea un clip de lo último del stream y responde con el link. Lo puede usar cualquiera; el primero que lo escribe crea el clip y durante 1 minuto se ignoran los demás. Solo con el stream en vivo. La primera vez hay que dar el permiso: Configuración → Twitch → Desconectar y volver a Conectar.
+- El bot de automensajes lo pueden activar solos los subs de nivel 2 y 3; cualquier otra persona tiene que estar agregada a mano en el panel. Si el sub vence o baja a nivel 1, su bot se apaga solo (se revisa cada 30 min). Vincular la cuenta es obligatorio: al escribir `activar bot` el bot da un código para twitch.tv/activate y, al vincularla, se activa solo. Sin cuenta vinculada no se activa y sus mensajes nunca salen con la cuenta del canal. La vinculación es una sola vez: si baja a nivel 1 se le apaga el bot (y se borran sus mensajes), pero al volver a nivel 2 o 3 basta con escribir `activar bot`. Si alguien se suscribió y no se le activó, el botón **🔄 Actualizar subs** del panel le pregunta a Twitch en el momento.
+
 **Leyendas del canal (desde la 2.22.0):** el overlay de Reyes se alterna con los récords de todos los tiempos (subs regaladas, $ y bits). Se actualizan solos con lo que informa Twitch y lo que registra el reloj, y se pueden poner a mano en el panel del Podio → 🏆 Récords históricos (ahí también se apaga la alternancia o se cambia cada cuántos segundos).
 
 **Tamaño libre (desde la 2.21.1):**
