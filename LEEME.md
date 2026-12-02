@@ -21,6 +21,15 @@ Medidas tomadas de tu stream: la columna izquierda pegada al borde (metas arriba
 | Código de creador: cinta de noticias | `http://127.0.0.1:3000/codigo-cinta` | 1920 × 60 | 0, 1020 |
 | Tren del hype (arriba de todo) | `http://127.0.0.1:3000/hype` | 1920 × 1080 | 0, 0 |
 
+**Nuevos módulos (desde la 2.24.0)** — todos vienen apagados; se prenden en su panel del menú:
+- 🔊 **Texto a voz** (`/voz`, 900 × 200, con "Controlar el audio a través de OBS"): lee el mensaje de los bits y de las donaciones desde el monto que elijas (bits, pesos o dólares). Opcional: recompensa de puntos del canal. Usa las voces de Windows (Configuración → Hora e idioma → Voz para agregar voces en español).
+- 🎡 **Sorteos** (`/ruleta`, 800 × 800): se abre desde el panel, se entra con `!sorteo` y la ruleta elige al ganador. Chances: sin sub 1 · nivel 1 1 · nivel 2 2 · nivel 3 3 (editables).
+- 🛡️ **Moderación automática**: diccionario de palabras prohibidas editable. Borra el mensaje y avisa; si reincide, timeout corto. Links y mayúsculas opcionales.
+- 🎬 **Créditos del final** (`/creditos`, 1920 × 1080): se arman solos con el stream de hoy; tú pones título, mensaje final, redes y agradecimientos. Se lanzan desde el panel o con `!creditos` (solo tú).
+- Para los puntos del canal, la moderación y los seguidores de los créditos hay que dar permisos nuevos: Configuración → Twitch → Desconectar y volver a Conectar.
+- Pruebas automáticas (para quien toque el código): `npm test` (módulos y una prueba de punta a punta en el puerto 3990).
+- Para sumar un módulo nuevo: se declara en `src/modulos.js` (menú, overlays, archivo de datos, avisos en vivo y rutas sin login salen de ahí).
+
 **Clips y bot (desde la 2.23.0):**
 - `!clip` en el chat crea un clip de lo último del stream y responde con el link. Lo puede usar cualquiera; el primero que lo escribe crea el clip y durante 1 minuto se ignoran los demás. Solo con el stream en vivo. La primera vez hay que dar el permiso: Configuración → Twitch → Desconectar y volver a Conectar.
 - El bot de automensajes lo pueden activar solos los subs de nivel 2 y 3; cualquier otra persona tiene que estar agregada a mano en el panel. Si el sub vence o baja a nivel 1, su bot se apaga solo (se revisa cada 30 min). Vincular la cuenta es obligatorio: al escribir `activar bot` el bot da un código para twitch.tv/activate y, al vincularla, se activa solo. Sin cuenta vinculada no se activa y sus mensajes nunca salen con la cuenta del canal. La vinculación es una sola vez: si baja a nivel 1 se le apaga el bot (y se borran sus mensajes), pero al volver a nivel 2 o 3 basta con escribir `activar bot`. Si alguien se suscribió y no se le activó, el botón **🔄 Actualizar subs** del panel le pregunta a Twitch en el momento.

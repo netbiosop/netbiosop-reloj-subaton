@@ -25,7 +25,7 @@ const { createClips } = require('./src/clips');
 const automensajes = require('./src/automensajes');
 const respaldoGithub = require('./src/respaldo-github');
 const multichat = require('./src/multichat');
-const { aceptarWs, createApp, createLive } = require('./src/http');
+const { aceptarWs, createApp, createLive, enviarArchivo } = require('./src/http');
 const { createAuth } = require('./src/auth');
 const { createPodio } = require('./src/podio');
 const { fmtDuration, LABELS } = require('./src/engine');
@@ -45,7 +45,8 @@ const HOST = process.env.HOST || (REMOTE ? '0.0.0.0' : '127.0.0.1');
 const HOOKS_HOST = process.env.HOST || '127.0.0.1';
 
 // ---------- Tiempo real ----------
-const live = createLive();
+const { MODULOS, eventosOverlay } = require('./src/modulos');
+const live = createLive({ eventosOverlay: eventosOverlay() });
 const broadcast = (type, payload) => {
   if (type === 'log') {
     trackSession(payload);
@@ -54,6 +55,19 @@ const broadcast = (type, payload) => {
   }
   live.broadcast(type, payload);
 };
+
+// Módulos con ganchos (voz, sorteos, créditos…). Se llenan más abajo, cuando ya existe Twitch; mientras
+// tanto la lista está vacía, así ningún aviso temprano puede fallar por usar un módulo que todavía no existe.
+// Cada uno puede tener: alAporte(entry, ev) · alChat(e) · alExtra(tipo, e) · alStream(enVivo, inicial) · saveNow() · rutas(app, ruta)
+const modulosVivos = [];
+let moderacion = null; // filtra el chat antes que todos (un mensaje borrado no sigue camino)
+function cadaModulo(gancho, ...args) {
+  for (const m of modulosVivos) {
+    if (typeof m[gancho] !== 'function') continue;
+    try { const r = m[gancho](...args); if (r && typeof r.catch === 'function') r.catch((err) => console.error(`[${m.nombre}]`, err.message)); }
+    catch (err) { console.error(`[${m.nombre}]`, err.message); }
+  }
+}
 
 // Resumen de lo que entró durante el stream actual (se escribe en el log al terminar)
 let session = null;
@@ -167,6 +181,7 @@ podio.onCambio((v) => { broadcast('podio', { v }); discord.pedirSync(15000); });
 // Cada aporte real (no las pruebas) también entra al podio del mes
 const onContribution = (ev) => {
   const entry = engine.contribute(ev);
+  cadaModulo('alAporte', entry, ev); // texto a voz, créditos…
   try { podio.record(entry); } catch (err) { console.error('[Podio]', err.message); }
   // Récords históricos: Twitch dice cuántas subs regaló esa persona en total en el canal; los bits se consultan al ranking
   if (entry && !entry.duplicate && !entry.test) {
@@ -198,10 +213,11 @@ const sendConnections = () => broadcast('connections', connectionsInfo());
 const twitch = new TwitchClient({
   store,
   onContribution,
-  onChat: (e) => { try { multichat.deTwitch(e); } catch (err) { console.error('[Multichat]', err.message); } discord.alChat(e, (t) => twitch.sendChat(t, e.message_id)).catch(() => {}); automensajes.alChat(e, autoCtx()); clips.alChat(e).catch(() => {}); commands.handle(e).catch((err) => console.error('[Chat]', err.message)); },
+  onChat: (e) => alChat(e),
   onStream: (isLive, initial) => onStream(isLive, initial),
   onStatus: () => { sendConnections(); multichat.estadoTwitch(twitch.chatOk); },
   onHype: (fase, e, desfase) => onHype(fase, e, desfase),
+  onExtra: (type, e) => cadaModulo('alExtra', type, e), // canjes de puntos, raids, seguidores
   redirectUri: `http://localhost:${PORT}/auth/twitch/callback`,
 });
 // ---------- Donaciones por confirmar ----------
@@ -254,6 +270,7 @@ function onStream(isLive, initial) {
   if (was === isLive) return;
   stream.live = isLive;
   stream.since = Date.now();
+  cadaModulo('alStream', isLive, initial);
   const left = () => fmtDuration(timer.remainingMs / 1000);
 
   if (isLive) {
@@ -437,14 +454,8 @@ app.post('/api/remote', (req, res) => {
 });
 // Sonidos (solo el dueño, salvo los archivos que necesita el overlay)
 app.get('/sonidos/:file', (req, res) => {
-  const file = path.basename(req.params.file);
-  const type = SOUND_EXT[path.extname(file).toLowerCase()];
-  if (!type) return res.send('No encontrado', 404, 'text/plain');
-  require('fs').readFile(path.join(SOUNDS_DIR, file), (err, buf) => {
-    if (err) return res.send('No encontrado', 404, 'text/plain');
-    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
-    res.end(buf);
-  });
+  const file = path.basename(req.params.file), type = SOUND_EXT[path.extname(file).toLowerCase()];
+  enviarArchivo(res, type ? path.join(SOUNDS_DIR, file) : null, type);
 });
 app.post('/api/sounds', (req, res) => {
   const b = req.body;
@@ -510,6 +521,10 @@ app.post('/api/restart', (req, res) => {
 
 const num = (v, def = 0) => (Number.isFinite(Number(v)) ? Number(v) : def);
 const ok = (res, extra = {}) => res.json({ ok: true, ...extra });
+// Envuelve una acción del panel: { ok, result } o { error } (sirve para funciones normales y async)
+const ruta = (fn) => async (req, res) => {
+  try { ok(res, { result: await fn(req) }); } catch (err) { res.json({ error: err.message }, 400); }
+};
 
 app.get('/api/data', (req, res) => {
   res.json({
@@ -668,6 +683,35 @@ app.post('/api/multiplier/manual', (req, res) => {
 // Comandos del chat
 const commands = createCommands({ store, timer, engine, twitch, setManualMultiplier, podio });
 const clips = createClips({ twitch, enVivo: () => stream.live === true });
+// ---------- Módulos con ganchos: moderación, texto a voz, sorteos y créditos ----------
+moderacion = require('./src/moderacion').crearModeracion({ twitch });
+modulosVivos.push(
+  moderacion,
+  require('./src/voz').crearVoz({ twitch, broadcast, toUsd: (n, c) => podio.toUsd(n, c), censurar: moderacion.censurar }),
+  require('./src/sorteos').crearSorteos({ twitch, broadcast }),
+  require('./src/creditos').crearCreditos({ broadcast, toUsd: (n, c) => podio.toUsd(n, c) }),
+);
+for (const m of modulosVivos) m.rutas?.(app, ruta);
+
+// Cada mensaje del chat de Twitch: primero la moderación (si lo borra, no sigue), después el resto
+function alChat(e) {
+  try { if (moderacion?.filtrarChat(e)) return; } // borrado por la moderación: no sigue
+  catch (err) { console.error('[Moderación]', err.message); }
+  const pasos = [
+    ['Multichat', () => multichat.deTwitch(e)],
+    ['Discord', () => discord.alChat(e, (t) => twitch.sendChat(t, e.message_id))],
+    ['Automensajes', () => automensajes.alChat(e, autoCtx())],
+    ['Clips', () => clips.alChat(e)],
+    ['Chat', () => commands.handle(e)],
+  ];
+  for (const [nombre, paso] of pasos) {
+    try { const r = paso(); if (r && typeof r.catch === 'function') r.catch((err) => console.error(`[${nombre}]`, err.message)); }
+    catch (err) { console.error(`[${nombre}]`, err.message); }
+  }
+  cadaModulo('alChat', e);
+}
+// Solo para las pruebas automáticas (pruebas/punta-a-punta.js con RELOJ_PRUEBAS=1): simula un mensaje del chat
+if (process.env.RELOJ_PRUEBAS === '1') app.post('/api/prueba/chat', (req, res) => { alChat(req.body); ok(res); });
 app.post('/api/chat', (req, res) => {
   const b = req.body;
   const c = d.chat;
@@ -748,6 +792,7 @@ app.post('/api/simulate', (req, res) => {
   const b = req.body;
   if (!SOURCES.includes(b.source)) return res.json({ error: 'Fuente inválida' }, 400);
   const ev = { source: b.source, user: b.user || 'Prueba', test: true };
+  if (b.message) ev.message = String(b.message).slice(0, 300); // para probar el texto a voz
   if (b.source === 'subs') Object.assign(ev, { kind: b.kind || 'new', tier: num(b.tier, 1), count: Math.max(1, num(b.count, 1)) });
   else Object.assign(ev, { amount: num(b.amount), currency: b.source === 'bits' ? null : b.currency || d.rates[b.source].currency });
   ok(res, { entry: onContribution(ev) });
@@ -804,7 +849,6 @@ app.post('/api/log/clear', (req, res) => {
 });
 
 // ---------- Menú principal ----------
-const MODULOS = require('./src/modulos');
 const okStatus = (s) => (s === 'conectado' ? 'ok' : s === 'error' ? 'err' : ['conectando', 'reconectando'].includes(s) ? 'wait' : '');
 app.get('/api/menu', (req, res) => {
   const c = connectionsInfo();
@@ -854,21 +898,15 @@ app.post('/api/descanso', (req, res) => {
 app.get('/api/podio', (req, res) => res.json(podio.publicData()));
 // Panel del podio (solo el dueño)
 app.get('/api/podio/admin', (req, res) => res.json(podio.adminData(req.query.mes)));
-const podioRoute = (fn) => (req, res) => {
-  try { ok(res, { result: fn(req) }); } catch (err) { res.json({ error: err.message }, 400); }
-};
-app.post('/api/podio/config', podioRoute((req) => podio.setConfig(req.body)));
-app.post('/api/podio/event', podioRoute((req) => { const r = podio.addManual(req.body); respaldo.alAporte(); return r; }));
-app.post('/api/podio/event/:id', podioRoute((req) => podio.renameEvent(req.params.id, req.body.user)));
-app.post('/api/podio/renombrar', podioRoute((req) => podio.renamePerson(req.body)));
-app.post('/api/podio/rey', podioRoute((req) => podio.setRey(req.body)));
-app.post('/api/podio/historico', podioRoute((req) => podio.setHistorico(req.body)));
+app.post('/api/podio/config', ruta((req) => podio.setConfig(req.body)));
+app.post('/api/podio/event', ruta((req) => { const r = podio.addManual(req.body); respaldo.alAporte(); return r; }));
+app.post('/api/podio/event/:id', ruta((req) => podio.renameEvent(req.params.id, req.body.user)));
+app.post('/api/podio/renombrar', ruta((req) => podio.renamePerson(req.body)));
+app.post('/api/podio/rey', ruta((req) => podio.setRey(req.body)));
+app.post('/api/podio/historico', ruta((req) => podio.setHistorico(req.body)));
 app.post('/api/podio/historico/twitch', async (req, res) => { pedirTopBits(0); setTimeout(() => res.json({ ok: true }), 4000); });
 app.get('/api/pendientes', (req, res) => res.json({ lista: pendientes(), preguntar: d.settings.preguntarDonaciones, siempre: d.settings.siempreDonacion || [] }));
-app.post('/api/pendientes/decidir', (req, res) => {
-  try { ok(res, { result: decidirDonacion({ key: String(req.body.key || ''), esDonacion: !!req.body.esDonacion, siempre: !!req.body.siempre }) }); }
-  catch (err) { res.json({ error: err.message }, 400); }
-});
+app.post('/api/pendientes/decidir', ruta((req) => decidirDonacion({ key: String(req.body.key || ''), esDonacion: !!req.body.esDonacion, siempre: !!req.body.siempre })));
 app.post('/api/pendientes/config', (req, res) => {
   const p = (d.settings.preguntarDonaciones ||= { mercadopago: true, paypal: true });
   for (const k of ['mercadopago', 'paypal']) if (k in (req.body.preguntar || {})) p[k] = !!req.body.preguntar[k];
@@ -908,8 +946,8 @@ app.post('/api/podio/no-es-donacion', (req, res) => {
     ok(res, { result: { segundos: secs, recordado: !!(req.body.recordar && clave) } });
   } catch (err) { res.json({ error: err.message }, 400); }
 });
-app.post('/api/podio/vincular-mp', podioRoute((req) => podio.vincularMP(req.body.nombre, req.body.monto)));
-app.delete('/api/podio/event/:id', podioRoute((req) => podio.removeEvent(req.params.id)));
+app.post('/api/podio/vincular-mp', ruta((req) => podio.vincularMP(req.body.nombre, req.body.monto)));
+app.delete('/api/podio/event/:id', ruta((req) => podio.removeEvent(req.params.id)));
 app.post('/api/podio/rates', async (req, res) => {
   const r = await podio.refreshRates(true);
   r.ok ? ok(res) : res.json({ error: 'No se pudo obtener la cotización: ' + r.error }, 502);
@@ -920,8 +958,8 @@ const codigo = require('./src/codigo');
 const codigoCtx = () => ({ live: !!stream.live, descanso: !!d.settings.descanso });
 app.get('/api/codigo', (req, res) => res.json(codigo.publicData()));
 app.get('/api/codigo/estado', (req, res) => res.json({ ...codigo.publicData(), proximas: codigo.proximas(codigoCtx()), live: !!stream.live, descanso: !!d.settings.descanso }));
-app.post('/api/codigo/config', podioRoute((req) => codigo.setConfig(req.body)));
-app.post('/api/codigo/mostrar', podioRoute((req) => codigo.mostrar(req.body.que, broadcast, true)));
+app.post('/api/codigo/config', ruta((req) => codigo.setConfig(req.body)));
+app.post('/api/codigo/mostrar', ruta((req) => codigo.mostrar(req.body.que, broadcast, true)));
 setInterval(() => { try { codigo.tick(broadcast, codigoCtx()); } catch (e) { console.error('[Código]', e.message); } }, 5000);
 
 // ---------- Animaciones de fondo de los overlays (apagadas = modo liviano, gasta menos en OBS) ----------
@@ -937,23 +975,23 @@ const diagnostico = require('./src/diagnostico').crearDiagnostico({ store, broad
 app.post('/api/latido', (req, res) => { diagnostico.latido(req.body || {}, req.headers['user-agent']); res.json({ ok: true }); });
 app.get('/api/debug', (req, res) => res.json(diagnostico.estado()));
 app.post('/api/debug/recargar', (req, res) => { diagnostico.recargar(String(req.body.pagina || '')); ok(res, { result: diagnostico.estado() }); });
-app.post('/api/debug/revisar', async (req, res) => { try { ok(res, { result: await diagnostico.revisar() }); } catch (err) { res.json({ error: err.message }, 400); } });
-app.post('/api/debug/arreglar', async (req, res) => { try { ok(res, { result: await diagnostico.arreglar(String(req.body.nombre || '')) }); } catch (err) { res.json({ error: err.message }, 400); } });
+app.post('/api/debug/revisar', ruta((req) => diagnostico.revisar()));
+app.post('/api/debug/arreglar', ruta((req) => diagnostico.arreglar(String(req.body.nombre || ''))));
 app.post('/api/debug/config', (req, res) => ok(res, { result: diagnostico.setConfig(req.body || {}) }));
 
 // ---------- Rangos en Discord ----------
 app.get('/api/discord', (req, res) => res.json(discord.publico()));
-app.post('/api/discord/config', async (req, res) => { try { ok(res, { result: await discord.setConfig(req.body) }); } catch (err) { res.json({ error: err.message }, 400); } });
-app.post('/api/discord/sincronizar', async (req, res) => { try { await discord.probar(); ok(res, { result: await discord.sincronizar() }); } catch (err) { res.json({ error: err.message }, 400); } });
-app.post('/api/discord/vincular', async (req, res) => { try { ok(res, { result: await discord.vincularDesdePanel(String(req.body.nombre || '').trim(), String(req.body.usuario || '')) }); } catch (err) { res.json({ error: err.message }, 400); } });
+app.post('/api/discord/config', ruta((req) => discord.setConfig(req.body)));
+app.post('/api/discord/sincronizar', ruta(async () => { await discord.probar(); return discord.sincronizar(); }));
+app.post('/api/discord/vincular', ruta((req) => discord.vincularDesdePanel(String(req.body.nombre || '').trim(), String(req.body.usuario || ''))));
 app.post('/api/discord/desvincular', (req, res) => { discord.desvincular(String(req.body.clave || '')); ok(res, { result: discord.publico() }); });
 discord.iniciar();
 
 // ---------- Multichat (Twitch, Kick, YouTube y TikTok en un solo chat) ----------
 app.get('/api/multichat', (req, res) => res.json(multichat.publicData()));
-app.post('/api/multichat/config', podioRoute((req) => multichat.setConfig(req.body)));
-app.post('/api/multichat/reconectar', podioRoute((req) => multichat.reconectar(String(req.body.plataforma || ''))));
-app.post('/api/multichat/probar', podioRoute((req) => multichat.probar(String(req.body.plataforma || ''))));
+app.post('/api/multichat/config', ruta((req) => multichat.setConfig(req.body)));
+app.post('/api/multichat/reconectar', ruta((req) => multichat.reconectar(String(req.body.plataforma || ''))));
+app.post('/api/multichat/probar', ruta((req) => multichat.probar(String(req.body.plataforma || ''))));
 multichat.iniciar(broadcast);
 multichat.estadoTwitch(twitch.chatOk);
 
@@ -983,12 +1021,10 @@ app.post('/api/automensajes/vincular', async (req, res) => {
   } catch (err) { res.json({ error: err.message }, 400); }
 });
 app.get('/api/automensajes/vincular', (req, res) => res.json(cuentasTwitch.estado(automensajes.normalizar(req.query.login))));
-app.post('/api/automensajes/desvincular', podioRoute((req) => { const l = automensajes.normalizar(req.body.login); cuentasTwitch.quitar(l); return { login: l }; }));
-app.post('/api/automensajes/vincular/cancelar', podioRoute((req) => { cuentasTwitch.cancelar(automensajes.normalizar(req.body.login)); return {}; }));
-app.post('/api/automensajes/config', podioRoute((req) => automensajes.setConfig(req.body)));
-app.post('/api/automensajes/actualizar-subs', async (req, res) => {
-  try { ok(res, { result: await automensajes.actualizarSubs(autoCtx()) }); } catch (err) { res.json({ error: err.message }, 400); }
-});
+app.post('/api/automensajes/desvincular', ruta((req) => { const l = automensajes.normalizar(req.body.login); cuentasTwitch.quitar(l); return { login: l }; }));
+app.post('/api/automensajes/vincular/cancelar', ruta((req) => { cuentasTwitch.cancelar(automensajes.normalizar(req.body.login)); return {}; }));
+app.post('/api/automensajes/config', ruta((req) => automensajes.setConfig(req.body)));
+app.post('/api/automensajes/actualizar-subs', ruta((req) => automensajes.actualizarSubs(autoCtx())));
 // Agregar a alguien que puede escribir "activar bot": se verifica que exista en Twitch con ese nombre exacto
 app.post('/api/automensajes/quien', async (req, res) => {
   try {
@@ -1005,10 +1041,8 @@ app.post('/api/automensajes/quien', async (req, res) => {
     ok(res, { result: automensajes.agregarQuien(login, nombre), nombre, verificado });
   } catch (err) { res.json({ error: err.message }, 400); }
 });
-app.post('/api/automensajes/quitar', podioRoute((req) => { cuentasTwitch.quitar(automensajes.normalizar(req.body.login)); return automensajes.quitarQuien(req.body.login); }));
-app.post('/api/automensajes/enviar', async (req, res) => {
-  try { ok(res, { result: await automensajes.enviarAhora(String(req.body.id || ''), autoCtx()) }); } catch (err) { res.json({ error: err.message }, 400); }
-});
+app.post('/api/automensajes/quitar', ruta((req) => { cuentasTwitch.quitar(automensajes.normalizar(req.body.login)); return automensajes.quitarQuien(req.body.login); }));
+app.post('/api/automensajes/enviar', ruta((req) => automensajes.enviarAhora(String(req.body.id || ''), autoCtx())));
 setInterval(() => { automensajes.tick(autoCtx()).catch((e) => console.error('[Automensajes]', e.message)); }, 10000);
 
 // ---------- Tren del hype ----------
@@ -1039,7 +1073,7 @@ function onHype(fase, e, desfase) {
 }
 app.get('/api/hype', (req, res) => { const c = hypeCancion(); res.json({ ...hype.publicEstado(), config: hype.getConfig(), archivos: hypeArchivos(), cancionOk: c.ok, cancion: c, canciones: hypeCanciones() }); });
 // la medición automática de la canción (la hace el navegador del panel o del overlay)
-app.post('/api/hype/cancion/perfil', podioRoute((req) => { const r = hype.setPerfil(req.body); broadcast('hype', { config: r, archivos: hypeArchivos(), cancionOk: hypeCancion().ok }); return r; }));
+app.post('/api/hype/cancion/perfil', ruta((req) => { const r = hype.setPerfil(req.body); broadcast('hype', { config: r, archivos: hypeArchivos(), cancionOk: hypeCancion().ok }); return r; }));
 // subir una canción desde el panel: se guarda en la carpeta "sonidos"
 app.post('/api/hype/subir', (req, res) => {
   const fs2 = require('fs');
@@ -1051,7 +1085,7 @@ app.post('/api/hype/subir', (req, res) => {
   console.log(`[Hype] Canción subida: ${nombre} (${Math.round(req.rawBuffer.length / 1024)} KB)`);
   ok(res, { nombre, bytes: req.rawBuffer.length });
 });
-app.post('/api/hype/config', podioRoute((req) => hype.setConfig(req.body)));
+app.post('/api/hype/config', ruta((req) => hype.setConfig(req.body)));
 app.post('/api/hype/probar', (req, res) => {
   try {
     const before = hype.publicEstado().estado;
@@ -1067,8 +1101,8 @@ app.post('/api/hype/probar', (req, res) => {
 if (RECUPERADOS.length) console.warn('💾 Se recuperaron de la copia de seguridad: ' + RECUPERADOS.join(', '));
 respaldo.iniciar(() => { podio.saveNow(); store.saveNow(); });
 app.get('/api/respaldo', (req, res) => res.json(respaldo.info()));
-app.post('/api/respaldo/config', podioRoute((req) => respaldo.setConfig(req.body)));
-app.post('/api/respaldo/ahora', podioRoute(() => { try { podio.saveNow(); store.saveNow(); } catch {} return respaldo.respaldar('a mano', true) && respaldo.info(); }));
+app.post('/api/respaldo/config', ruta((req) => respaldo.setConfig(req.body)));
+app.post('/api/respaldo/ahora', ruta(() => { try { podio.saveNow(); store.saveNow(); } catch {} return respaldo.respaldar('a mano', true) && respaldo.info(); }));
 app.post('/api/respaldo/abrir', (req, res) => {
   const dir = respaldo.carpetas()[0];
   try { require('fs').mkdirSync(dir, { recursive: true }); } catch {}
@@ -1077,9 +1111,7 @@ app.post('/api/respaldo/abrir', (req, res) => {
 });
 // Copia oculta en GitHub (privado): solo se configura escribiendo /respaldo-github en el navegador
 app.get('/api/respaldo-github', (req, res) => res.json(respaldoGithub.info()));
-app.post('/api/respaldo-github/config', async (req, res) => {
-  try { ok(res, { result: await respaldoGithub.setConfig(req.body) }); } catch (err) { res.json({ error: err.message }, 400); }
-});
+app.post('/api/respaldo-github/config', ruta((req) => respaldoGithub.setConfig(req.body)));
 app.post('/api/respaldo-github/ahora', async (req, res) => {
   try { podio.saveNow(); store.saveNow(); } catch {}
   await respaldoGithub.subir('manual');
@@ -1222,6 +1254,7 @@ function shutdown(reason) {
   try { automensajes.save(); } catch {}
   try { multichat.save(); multichat.parar(); } catch {}
   try { discord.save(); } catch {}
+  cadaModulo('saveNow'); // moderación, voz, sorteos (anota al ganador si estaba girando), créditos
   try { respaldo.respaldar('al cerrar', true); } catch {}
   const subida = Promise.race([respaldoGithub.subir('al cerrar').catch(() => {}), new Promise((r) => setTimeout(r, 8000))]); // la copia en GitHub, sin hacer esperar más de 8 s
   console.log(`⏹ ${reason} · quedan ${fmtDuration(timer.remainingMs / 1000)} guardados`);

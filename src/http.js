@@ -29,6 +29,16 @@ function readBody(req, limit = 1024 * 1024, binario = false) {
   });
 }
 
+// Manda un archivo (sonidos, audios del texto a voz). Si no existe, 404.
+function enviarArchivo(res, archivo, tipo) {
+  if (!archivo) return res.send('No encontrado', 404, 'text/plain');
+  fs.readFile(archivo, (err, buf) => {
+    if (err) return res.send('No encontrado', 404, 'text/plain');
+    res.writeHead(200, { 'Content-Type': tipo, 'Cache-Control': 'no-cache' });
+    res.end(buf);
+  });
+}
+
 function createApp({ staticDir, guard } = {}) {
   const routes = [];
   const add = (method) => (pattern, handler) => {
@@ -132,7 +142,7 @@ function leerWs(sock, alCuadro) {
   });
 }
 
-function createLive() {
+function createLive({ eventosOverlay = new Set() } = {}) {
   const clients = new Set();
   setInterval(() => {
     for (const res of clients) res.write(': ping\n\n');
@@ -192,7 +202,7 @@ function createLive() {
     broadcast(type, payload) {
       const msg = `data: ${JSON.stringify({ type, payload })}\n\n`;
       // El overlay solo recibe el reloj y los "+tiempo"; los mods, además, el historial y los multiplicadores
-      const forOverlay = type === 'state' || type === 'added' || type === 'sound' || type === 'shutdown' || type === 'aporte' || type === 'codigo' || type === 'hype' || type === 'podio' || type === 'recargar' || type === 'debug-revisar' || type === 'estilo';
+      const forOverlay = eventosOverlay.has(type); // cada módulo declara los suyos en src/modulos.js
       const forMod = forOverlay || type === 'log' || type === 'multiplier' || type === 'reset';
       for (const res of clients) {
         if (!(res.mode === 'overlay' ? forOverlay : res.mode === 'mod' ? forMod : true)) continue;
@@ -208,4 +218,4 @@ function createLive() {
   return live;
 }
 
-module.exports = { aceptarWs, createApp, createLive };
+module.exports = { enviarArchivo, aceptarWs, createApp, createLive };

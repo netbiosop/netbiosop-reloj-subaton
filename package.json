@@ -1,10 +1,11 @@
 {
   "name": "reloj-subaton",
-  "version": "2.23.0",
+  "version": "2.24.0",
   "description": "Reloj de subatón para Twitch: suma tiempo automáticamente por PayPal, Mercado Pago, Bits y Subs",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test pruebas/modulos.test.js && node pruebas/punta-a-punta.js"
   },
   "engines": {
     "node": ">=22"

@@ -8,6 +8,8 @@
 //  • Se guarda en data/automensajes.json. Solo con el stream en vivo (opcional) y nunca durante el descanso.
 const fs = require('fs');
 const path = require('path');
+const { crearGuardado } = require('./guardado');
+const { esDueno: esDuenoDe } = require('./insignias');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const FILE = path.join(DATA_DIR, 'automensajes.json');
@@ -56,13 +58,9 @@ try {
 delete config.on; delete config.activadoPor;
 config.version = 3;
 
-function save() {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.writeFileSync(FILE + '.tmp', JSON.stringify(config, null, 2));
-    fs.renameSync(FILE + '.tmp', FILE);
-  } catch (err) { console.error('[Automensajes] No se pudo guardar:', err.message); }
-}
+// Guardado atómico compartido (src/guardado.js); se crea al primer uso
+let guardado = null;
+function save() { (guardado ||= crearGuardado('automensajes.json', () => config)).saveNow(); }
 
 // ---------- Quién está activo y qué mensajes rotan ----------
 let ultimoEnvio = 0;  // último automensaje (o desde cuándo se cuenta)
@@ -237,7 +235,7 @@ function alChat(e, ctx) {
   if (!e) return;
   const texto = String(e.message?.text || '').trim();
   const login = String(e.chatter_user_login || '').toLowerCase();
-  const esDueno = e.chatter_user_id === e.broadcaster_user_id;
+  const esDueno = esDuenoDe(e);
   if (esDueno || config.quienes.includes(login)) return procesar(e, ctx, true);
   const esDelBot = ACTIVAR.test(texto) || DESACTIVAR.test(texto) || COMANDO.test(texto);
   if (!esDelBot || !ctx?.nivelSub) return procesar(e, ctx, false);
@@ -323,7 +321,7 @@ function alVincular(login, nombre, ctx) {
 function procesar(e, ctx, puede) {
   const texto = String(e.message?.text || '').trim();
   const login = String(e.chatter_user_login || '').toLowerCase();
-  const esDueno = e.chatter_user_id === e.broadcaster_user_id;
+  const esDueno = esDuenoDe(e);
   const clave = esDueno ? DUENO : login;
   const quien = e.chatter_user_name || login;
   const conSuCuenta = !esDueno && !!ctx?.tieneCuenta?.(login);

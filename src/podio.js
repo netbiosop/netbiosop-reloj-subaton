@@ -6,6 +6,7 @@
 // tasa del momento del aporte, automática o la que fijes tú).
 const fs = require('fs');
 const path = require('path');
+const { crearGuardado } = require('./guardado');
 const crypto = require('crypto');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
@@ -82,23 +83,17 @@ function createPodio({ store }) {
     data = merge(DEFAULTS, {});
   }
   let version = Date.now();
-  let saveTimer = null;
+
   let alCambiar = () => {}, avisoTimer = null; // avisa a los overlays apenas cambia algo (podio, metas, top general)
   const avisar = () => { clearTimeout(avisoTimer); avisoTimer = setTimeout(() => { try { alCambiar(version); } catch {} }, 150); };
 
+  // Guardado atómico compartido (src/guardado.js): junta los cambios seguidos y escribe a los 300 ms
+  const guardado = crearGuardado('podio.json', () => data, { demoraMs: 300 });
+  const saveNow = guardado.saveNow;
   function save() {
     version++;
     avisar();
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveNow, 300);
-  }
-  function saveNow() {
-    clearTimeout(saveTimer);
-    try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(FILE + '.tmp', JSON.stringify(data, null, 2));
-      fs.renameSync(FILE + '.tmp', FILE);
-    } catch (err) { console.error('[Podio] No se pudo guardar:', err.message); }
+    guardado.save();
   }
 
   // ---------- Conversión a USD ----------
